@@ -1,0 +1,157 @@
+name: firmware
+
+on:
+  push:
+    paths:
+      - "firmware/**"
+      - ".github/workflows/firmware.yml"
+  pull_request:
+    paths:
+      - "firmware/**"
+      - ".github/workflows/firmware.yml"
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler
+        run: sudo apt-get update && sudo apt-get install -y g++
+      - name: Logic tests and screen previews
+        run: firmware/tools/host.sh
+
+  build:
+    needs: host
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [esp8266, esp32, esp32c2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ matrix.env }}-${{ hashFiles('firmware/platformio.ini') }}
+      - name: Install PlatformIO
+        run: pip install "platformio==6.2.0"
+      - name: Build
+        working-directory: firmware
+        run: pio run -e ${{ matrix.env }}
+      - name: Stage binaries
+        run: |
+          mkdir -p dist
+          cp "firmware/.pio/build/${{ matrix.env }}/firmware.bin" dist/
+          cp "firmware/.pio/build/${{ matrix.env }}/bootloader.bin" dist/ 2>/dev/null || true
+          cp "firmware/.pio/build/${{ matrix.env }}/partitions.bin" dist/ 2>/dev/null || true
+          test -s dist/firmware.bin
+          if [ "${{ matrix.env }}" = "esp32c2" ]; then
+            python3 firmware/tools/check_c2_elf.py
+            # The reference image lives on a branch a fork may not have.
+            # Use it when it exists, otherwise check the boot fields only.
+            ref=()
+            if git fetch --depth 1 origin flash-binaries 2>/dev/null && \
+               git show origin/flash-binaries:bin/ota/smalltv-usage_V1.0.6.app.bin > /tmp/smalltv-usage_V1.0.6.app.bin 2>/dev/null; then
+              ref=(--reference /tmp/smalltv-usage_V1.0.6.app.bin)
+            else
+              echo "no flash-binaries reference image; checking boot fields only"
+            fi
+            python3 firmware/tools/check_c2_image.py \
+              firmware/.pio/build/esp32c2/firmware.bin "${ref[@]}"
+            python3 firmware/tools/package_c2.py dist
+          fi
+          ls -l dist
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.env }}
+          path: dist/
+
+  installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Partition rewrite test
+        run: |
+          gcc -Wall -Werror -o /tmp/test_relay \
+            firmware/installer/test_relay.c firmware/installer/src/relay.c \
+            -I firmware/installer/src
+          /tmp/test_relay
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-sdc2-installer-${{ hashFiles('firmware/installer/platformio.ini', 'firmware/installer/sdkconfig.defaults') }}
+      - name: Install PlatformIO
+        run: pip install "platformio==6.2.0"
+      - name: Build installer
+        working-directory: firmware/installer
+        run: pio run
+      - name: Check size and stage
+        run: |
+          python3 - << 'PY'
+          import pathlib, sys
+          src = pathlib.Path("firmware/installer/.pio/build/sdc2_installer/firmware.bin")
+          size = src.stat().st_size
+          slot = 786432
+          aim = 700 * 1024
+          print(f"installer {size} bytes, stock slot {slot}, free {slot - size}, aim {aim}")
+          if size >= slot:
+              sys.exit("installer does not fit the 768 KB stock slot")
+          if size >= aim:
+              sys.exit("installer is over the 700 KB aim")
+          dest = pathlib.Path("dist")
+          dest.mkdir(exist_ok=True)
+          (dest / "SDC2_smalltv-usage_installer.bin").write_bytes(src.read_bytes())
+          PY
+          ls -l dist
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-sdc2-installer
+          path: dist/SDC2_smalltv-usage_installer.bin
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: dist
+      - name: Manifest and GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          version=$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' firmware/src/version.h)
+          test -n "$version"
+          python3 - "$version" << 'PY'
+          import hashlib, json, pathlib, sys
+          version = sys.argv[1]
+          out = {"version": version}
+          root = pathlib.Path("dist")
+          for env in ("esp8266", "esp32", "esp32c2"):
+              src = root / f"firmware-{env}" / "firmware.bin"
+              data = src.read_bytes()
+              dest = pathlib.Path(f"firmware-{env}.bin")
+              dest.write_bytes(data)
+              out[env] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+          pathlib.Path("manifest.json").write_text(json.dumps(out, indent=2) + "\n")
+          print(out)
+          PY
+          gh release delete firmware --yes --cleanup-tag || true
+          gh release create firmware manifest.json firmware-esp8266.bin firmware-esp32.bin firmware-esp32c2.bin \
+            --target "$GITHUB_SHA" \
+            --title "Firmware $version" \
+            --notes "Desk images for $version. The cube installs this only when its compiled version is older."
+

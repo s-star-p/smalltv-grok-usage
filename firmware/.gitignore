@@ -1,0 +1,14 @@
+.pio/
+.vscode/
+stock-backup.bin
+*.factory.bin
+dist/
+.dummy/
+sdkconfig
+sdkconfig.*
+sdkconfig.defaults
+sdkconfig.esp32c2
+sdkconfig.old
+!installer/sdkconfig.defaults
+dependencies.lock
+managed_components/

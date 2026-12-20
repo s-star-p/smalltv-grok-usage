@@ -1,0 +1,19 @@
+{
+  "grey_at": 60,
+  "orange_at": 80,
+  "color_grey": "#b4b8be",
+  "color_orange": "#b87446",
+  "color_red": "#a85450",
+  "color_accent": "#b09e76",
+  "poll_minutes": 20,
+  "day_stale_minutes": 90,
+  "night_margin_minutes": 30,
+  "day_start": "09:30",
+  "day_end": "22:00",
+  "last_publish": "21:00",
+  "night_mode": true,
+  "night_start": "23:00",
+  "night_end": "07:00",
+  "night_brightness": 0,
+  "day_brightness": 255
+}

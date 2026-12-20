@@ -1,0 +1,10 @@
+{
+  "remaining_percent": 62.5,
+  "used_percent": 37.5,
+  "resets_at": "2030-01-07T23:00:00Z",
+  "updated_at": "2030-01-04T14:40:00Z",
+  "plan": "Example",
+  "shared_with_other_apps": true,
+  "extra_credits_usd": 5.00,
+  "_comment": "Example data only. Copy to usage.json and publish your own figures."
+}
